@@ -1,10 +1,19 @@
 // lib/main.dart
 
 import 'package:flutter/material.dart';
-import 'package:cuida_app/src/features/auth/welcome_screen.dart'; // Importe a WelcomeScreen
-import 'package:cuida_app/src/core/theme/app_colors.dart'; // Importe as cores
+import 'package:supabase_flutter/supabase_flutter.dart'; // Supabase importado
+import 'package:cuida_app/src/features/auth/welcome_screen.dart';
+import 'package:cuida_app/src/core/theme/app_colors.dart';
 
-void main() {
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Supabase.initialize(
+    url: 'https://rqxnusgyfnpzhvytcaeq.supabase.co',
+    anonKey:
+        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJxeG51c2d5Zm5wemh2eXRjYWVxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjI4ODg4NzAsImV4cCI6MjA3ODQ2NDg3MH0.qgYPg8FxoKyktKwI9u7Vj4wqnLnbY5cak8ma5GeevKw',
+  );
+
   runApp(const MyApp());
 }
 
@@ -17,7 +26,7 @@ class MyApp extends StatelessWidget {
       title: 'Cuida App',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        primaryColor: AppColors.azulSuave, // Define a cor primária para o tema
+        primaryColor: AppColors.azulSuave,
         scaffoldBackgroundColor: Colors.white,
         appBarTheme: const AppBarTheme(
           backgroundColor: AppColors.azulSuave,
@@ -71,7 +80,7 @@ class MyApp extends StatelessWidget {
             ColorScheme.fromSwatch().copyWith(secondary: AppColors.azulSuave),
         useMaterial3: true,
       ),
-      home: const WelcomeScreen(), // Define a WelcomeScreen como tela inicial
+      home: const WelcomeScreen(),
     );
   }
 }

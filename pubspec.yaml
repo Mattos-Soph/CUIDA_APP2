@@ -10,10 +10,14 @@ dependencies:
   flutter:
     sdk: flutter
   cupertino_icons: ^1.0.8
-  flutter_map: ^8.2.1
-  mobile_scanner: ^7.0.1
   iconsax: ^0.0.8
-  animate_do: ^4.2.0
+  flutter_map: ^8.2.2
+  latlong2: ^0.9.1
+  intl: ^0.20.2
+  mobile_scanner: ^3.5.0
+  gs1_barcode_parser: ^1.1.2
+  supabase_flutter: ^2.10.3
+
 
 dev_dependencies:
   flutter_test:
