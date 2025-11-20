@@ -1,129 +1,246 @@
-// lib/src/features/map/health_units_mock.dart
-
 import 'package:latlong2/latlong.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
-class Medicamento {
-  final String nome;
-  int quantidade;
-  Medicamento({required this.nome, required this.quantidade});
+// --- MODELOS DE DADOS ---
+
+class MedicamentoEstoque {
+  final int idMedicamento;
+  final String nomeMedicamento;
+  final int quantidade;
+  final int? idLote;
+  final String? lote;
+  final DateTime? dataVencimento;
+
+  MedicamentoEstoque({
+    required this.idMedicamento,
+    required this.nomeMedicamento,
+    required this.quantidade,
+    this.idLote,
+    this.lote,
+    this.dataVencimento,
+  });
+}
+
+class Agendamento {
+  final String descricao;
+  final int quantidade;
+  final DateTime dataEntrega;
+  final String hora;
+  final String status;
+
+  Agendamento({
+    required this.descricao,
+    required this.quantidade,
+    required this.dataEntrega,
+    required this.hora,
+    required this.status,
+  });
+
+  factory Agendamento.fromMap(Map<String, dynamic> map) {
+    return Agendamento(
+      descricao: map['descricao']?.toString() ??
+          map['observacao']?.toString() ??
+          'Agendamento',
+      quantidade: (map['quantidade'] as num?)?.toInt() ?? 0,
+      dataEntrega: DateTime.tryParse(map['data_entrega']?.toString() ?? '') ??
+          DateTime.now(),
+      hora: map['hora_entrega']?.toString() ?? map['hora']?.toString() ?? '',
+      status: map['status']?.toString() ?? 'pendente',
+    );
+  }
 }
 
 class UnidadeSaude {
+  final int id;
   final String nome;
+  final String endereco;
+  final String telefone;
   final LatLng coordenadas;
-  final List<Medicamento> estoque;
+  final List<MedicamentoEstoque> estoque;
+  final List<Agendamento> agendamentos;
+  final String? horaAbertura;
+  final String? horaFechamento;
 
-  UnidadeSaude(
-      {required this.nome, required this.coordenadas, required this.estoque});
+  UnidadeSaude({
+    required this.id,
+    required this.nome,
+    required this.endereco,
+    required this.telefone,
+    required this.coordenadas,
+    required this.estoque,
+    required this.agendamentos,
+    this.horaAbertura,
+    this.horaFechamento,
+  });
 }
 
-// LISTA COMPLETA E ATUALIZADA DE UNIDADES DE SAÚDE DE MARÍLIA
-final List<UnidadeSaude> unidadesDeSaudeMock = [
-  UnidadeSaude(
-      nome: 'UBS Alto Cafezal',
-      coordenadas: LatLng(-22.218229, -49.956679),
-      estoque: [
-        Medicamento(nome: 'Paracetamol 500mg', quantidade: 120),
-        Medicamento(nome: 'Dipirona 1g', quantidade: 200)
-      ]),
-  UnidadeSaude(
-      nome: 'UBS Bandeirantes',
-      coordenadas: LatLng(-22.202076, -49.969947),
-      estoque: [
-        Medicamento(nome: 'Amoxicilina 250mg', quantidade: 50),
-        Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 150)
-      ]),
-  UnidadeSaude(
-      nome: 'UBS Cascata',
-      coordenadas: LatLng(-22.213551, -49.941483),
-      estoque: [
-        Medicamento(nome: 'Loratadina 10mg', quantidade: 80),
-        Medicamento(nome: 'Dipirona 1g', quantidade: 10)
-      ]),
-  UnidadeSaude(
-      nome: 'UBS Castelo Branco',
-      coordenadas: LatLng(-22.188219, -49.958947),
-      estoque: [
-        Medicamento(nome: 'Paracetamol 500mg', quantidade: 300),
-        Medicamento(nome: 'Amoxicilina 250mg', quantidade: 0)
-      ]),
-  UnidadeSaude(
-      nome: 'UBS Chico Mendes',
-      coordenadas: LatLng(-22.220932, -49.971957),
-      estoque: [
-        Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 250),
-        Medicamento(nome: 'Dipirona 1g', quantidade: 120)
-      ]),
-  UnidadeSaude(
-      nome: 'UBS Costa e Silva',
-      coordenadas: LatLng(-22.24092, -49.929256),
-      estoque: [Medicamento(nome: 'Loratadina 10mg', quantidade: 90)]),
-  UnidadeSaude(
-      nome: 'USF J.K.',
-      coordenadas: LatLng(-22.210847, -49.962205),
-      estoque: [Medicamento(nome: 'Paracetamol 500mg', quantidade: 180)]),
-  UnidadeSaude(
-      nome: 'UBS Planalto',
-      coordenadas: LatLng(-22.250841, -49.936068),
-      estoque: [Medicamento(nome: 'Dipirona 1g', quantidade: 220)]),
-  UnidadeSaude(
-      nome: 'UBS São Judas',
-      coordenadas: LatLng(-22.197578, -49.952804),
-      estoque: [Medicamento(nome: 'Amoxicilina 250mg', quantidade: 75)]),
-  UnidadeSaude(
-      nome: 'UBS São Miguel',
-      coordenadas: LatLng(-22.207679, -49.942408),
-      estoque: [Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 130)]),
-  UnidadeSaude(
-      nome: 'USF Parque das Nações',
-      coordenadas: LatLng(-22.207006, -49.879692),
-      estoque: [Medicamento(nome: 'Paracetamol 500mg', quantidade: 20)]),
-  UnidadeSaude(
-      nome: 'USF Jardim Cavalari',
-      coordenadas: LatLng(-22.188261, -49.975131),
-      estoque: [Medicamento(nome: 'Dipirona 1g', quantidade: 50)]),
-  UnidadeSaude(
-      nome: 'USF Vila Real',
-      coordenadas: LatLng(-22.248564, -49.944339),
-      estoque: [Medicamento(nome: 'Loratadina 10mg', quantidade: 110)]),
-  UnidadeSaude(
-      nome: 'USF Lácio',
-      coordenadas: LatLng(-22.331754, -49.998572),
-      estoque: [Medicamento(nome: 'Paracetamol 500mg', quantidade: 60)]),
-  UnidadeSaude(
-      nome: 'USF Aeroporto',
-      coordenadas: LatLng(-22.231939, -49.934559),
-      estoque: [Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 0)]),
-  UnidadeSaude(
-      nome: 'USF Santa Antonieta II',
-      coordenadas: LatLng(-22.208314, -49.982592),
-      estoque: [Medicamento(nome: 'Dipirona 1g', quantidade: 95)]),
-  UnidadeSaude(
-      nome: 'UPA Norte (Zona Norte)',
-      coordenadas: LatLng(-22.200507, -49.937233),
-      estoque: [
-        Medicamento(nome: 'Paracetamol 500mg', quantidade: 500),
-        Medicamento(nome: 'Dipirona 1g', quantidade: 450)
-      ]),
-  UnidadeSaude(
-      nome: 'UPA Zona Sul',
-      coordenadas: LatLng(-22.235632, -49.956892),
-      estoque: [
-        Medicamento(nome: 'Amoxicilina 250mg', quantidade: 180),
-        Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 220)
-      ]),
-  UnidadeSaude(
-      nome: 'Farmácia Municipal Central',
-      coordenadas: LatLng(-22.219686, -49.950164),
-      estoque: [
-        Medicamento(nome: 'Paracetamol 500mg', quantidade: 1000),
-        Medicamento(nome: 'Dipirona 1g', quantidade: 1200)
-      ]), // Coordenada ajustada para o centro
-  UnidadeSaude(
-      nome: 'Farmácia Popular do Brasil – Centro',
-      coordenadas: LatLng(-22.215356, -49.946855),
-      estoque: [
-        Medicamento(nome: 'Loratadina 10mg', quantidade: 800),
-        Medicamento(nome: 'Ibuprofeno 400mg', quantidade: 900)
-      ]),
-];
+// --- FUNÇÃO DE ACESSO AO SUPABASE ---
+
+Future<List<UnidadeSaude>> carregarUnidadesDoSupabase({int? unidadeId}) async {
+  final supabase = Supabase.instance.client;
+
+  try {
+    // 1. Consulta para a tabela 'unidade' (Filtrada pela unidade do usuário)
+    PostgrestFilterBuilder queryUnidades = supabase.from('unidade').select();
+
+    if (unidadeId != null && unidadeId > 0) {
+      queryUnidades = queryUnidades.eq('id_unidade', unidadeId);
+    }
+
+    final resUnidades = await queryUnidades;
+    final unidadesRaw = (resUnidades as List<dynamic>?) ?? [];
+
+    if (unidadesRaw.isEmpty) {
+      return <UnidadeSaude>[];
+    }
+
+    final List<int> idsUnidadesEncontradas =
+        unidadesRaw.map((u) => u['id_unidade'] as int).toList();
+
+    // 2. Consulta para a tabela 'estoque'
+    final resEstoques = await supabase
+        .from('estoque')
+        .select()
+        .filter('id_unidade', 'in', idsUnidadesEncontradas);
+    final estoquesRaw = (resEstoques as List<dynamic>?) ?? [];
+
+    // 3. Consulta para 'lote' (Busca apenas lotes referenciados pelo estoque)
+    final List<int> idsLotesEnvolvidos =
+        estoquesRaw.map((e) => e['id_lote']).whereType<int>().toSet().toList();
+
+    final Map<int, Map<String, dynamic>> lotePorId = {};
+    if (idsLotesEnvolvidos.isNotEmpty) {
+      final resLotes = await supabase
+          .from('lote')
+          .select()
+          .filter('id_lote', 'in', idsLotesEnvolvidos);
+      final lotesRaw = (resLotes as List<dynamic>?) ?? [];
+      for (var l in lotesRaw) {
+        final mapL = Map<String, dynamic>.from(l as Map<String, dynamic>);
+        final id = mapL['id_lote'] as int?;
+        if (id != null) lotePorId[id] = mapL;
+      }
+    }
+
+    // 4. Consulta para 'medicamento' (Busca medicamentos referenciados por lote ou estoque direto)
+    final List<int> idsMedicamentosLote = lotePorId.values
+        .map((l) => l['id_medicamento'])
+        .whereType<int>()
+        .toList();
+
+    final List<int> idsMedicamentosEstoqueDireto =
+        estoquesRaw.map((e) => e['id_medicamento']).whereType<int>().toList();
+
+    final List<int> todosIdsMedicamentos =
+        (idsMedicamentosLote + idsMedicamentosEstoqueDireto).toSet().toList();
+
+    final Map<int, Map<String, dynamic>> medPorId = {};
+    if (todosIdsMedicamentos.isNotEmpty) {
+      final resMedicamentos = await supabase
+          .from('medicamento')
+          .select()
+          .filter('id_medicamento', 'in', todosIdsMedicamentos);
+      final medicamentosRaw = (resMedicamentos as List<dynamic>?) ?? [];
+      for (var m in medicamentosRaw) {
+        final mapM = Map<String, dynamic>.from(m as Map<String, dynamic>);
+        final id = mapM['id_medicamento'] as int?;
+        if (id != null) medPorId[id] = mapM;
+      }
+    }
+
+    // --- MAPEAR ESTOQUE POR UNIDADE ---
+
+    final Map<int, List<Map<String, dynamic>>> estoquesPorUnidade = {};
+    for (var e in estoquesRaw) {
+      final mapE = Map<String, dynamic>.from(e as Map<String, dynamic>);
+      final idUn = mapE['id_unidade'] as int?;
+      if (idUn == null) continue;
+      estoquesPorUnidade.putIfAbsent(idUn, () => []).add(mapE);
+    }
+
+    final List<UnidadeSaude> resultado = [];
+
+    for (var u in unidadesRaw) {
+      final mapU = Map<String, dynamic>.from(u as Map<String, dynamic>);
+      final id = mapU['id_unidade'] as int? ?? 0;
+      if (id == 0) continue;
+
+      final nome = mapU['nome_unidade']?.toString() ?? '';
+      final endereco = mapU['endereco']?.toString() ?? '';
+      final telefone = mapU['telefone']?.toString() ?? '';
+      final horaAbertura = mapU['hora_abertura']?.toString();
+      final horaFechamento = mapU['hora_fechamento']?.toString();
+
+      // Mapeamento de Coordenadas mais seguro
+      double lat = 0.0, lng = 0.0;
+      try {
+        lat = double.tryParse(
+                (mapU['latitude'] ?? '0').toString().replaceAll(',', '.')) ??
+            0.0;
+        lng = double.tryParse(
+                (mapU['longitude'] ?? '0').toString().replaceAll(',', '.')) ??
+            0.0;
+      } catch (_) {/* Ignora erro de parse */}
+      final coordenadas = LatLng(lat, lng);
+
+      final rawEstoquesDaUnidade = estoquesPorUnidade[id] ?? [];
+      final List<MedicamentoEstoque> estoque = [];
+
+      for (var e in rawEstoquesDaUnidade) {
+        final idLote = e['id_lote'] as int?;
+        final quantidade = (e['quantidade'] as num?)?.toInt() ?? 0;
+        final idMedEstoque =
+            e['id_medicamento'] as int?; // Pode vir direto do estoque
+
+        String nomeMed = 'Medicamento Desconhecido';
+        String? loteStr;
+        DateTime? dataVenc;
+        int idMed = idMedEstoque ?? 0;
+
+        if (idLote != null && lotePorId.containsKey(idLote)) {
+          final lote = lotePorId[idLote]!;
+          loteStr = lote['lote']?.toString();
+          final dv = lote['data_vencimento']?.toString();
+          if (dv != null && dv.isNotEmpty) dataVenc = DateTime.tryParse(dv);
+
+          final midLote = lote['id_medicamento'] as int?;
+          if (midLote != null && medPorId.containsKey(midLote)) {
+            nomeMed = medPorId[midLote]!['nome']?.toString() ?? nomeMed;
+            idMed = midLote;
+          }
+        } else if (idMedEstoque != null && medPorId.containsKey(idMedEstoque)) {
+          // Caso haja medicamento direto no estoque sem referência a lote
+          nomeMed = medPorId[idMedEstoque]!['nome']?.toString() ?? nomeMed;
+        }
+
+        if (quantidade > 0) {
+          estoque.add(MedicamentoEstoque(
+            idMedicamento: idMed,
+            nomeMedicamento: nomeMed,
+            quantidade: quantidade,
+            idLote: idLote,
+            lote: loteStr,
+            dataVencimento: dataVenc,
+          ));
+        }
+      }
+
+      resultado.add(UnidadeSaude(
+        id: id,
+        nome: nome,
+        endereco: endereco,
+        telefone: telefone,
+        coordenadas: coordenadas,
+        estoque: estoque,
+        agendamentos: [], // Agendamentos não são carregados neste escopo
+        horaAbertura: horaAbertura,
+        horaFechamento: horaFechamento,
+      ));
+    }
+
+    return resultado;
+  } catch (e) {
+    print('ERRO ao carregar unidades do Supabase: $e');
+    return <UnidadeSaude>[];
+  }
+}

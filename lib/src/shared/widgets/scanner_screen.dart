@@ -1,819 +1,598 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:iconsax/iconsax.dart';
 import 'package:intl/intl.dart';
+import 'package:flutter/widgets.dart';
 
 class ScannerScreen extends StatefulWidget {
-  final void Function(Map<String, dynamic>)? onScanned;
-  const ScannerScreen({super.key, this.onScanned});
+  final int unidadeId;
+
+  const ScannerScreen({super.key, required this.unidadeId});
+
   @override
   State<ScannerScreen> createState() => _ScannerScreenState();
 }
 
 class _ScannerScreenState extends State<ScannerScreen> {
-  bool _isScanning = true;
-  String? _erro;
-  Map<String, dynamic>? _medicamento;
-  Timer? _debounceTimer;
+  final SupabaseClient supabase = Supabase.instance.client;
 
-  @override
-  void initState() {
-    super.initState();
-    print('ScannerScreen initialized');
-  }
+  // Variáveis para dados capturados do Supabase
+  int? _medicamentoId;
+  String _gtin = '';
+  String _nomeMedicamento = '';
+  final TextEditingController _quantityController =
+      TextEditingController(text: '1');
 
-  void _debounce(VoidCallback action,
-      {Duration duration = const Duration(milliseconds: 300)}) {
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(duration, action);
-  }
+  // Variáveis para dados manuais (Lote e Validade)
+  final TextEditingController _loteController = TextEditingController();
+  final TextEditingController _validadeController = TextEditingController();
+
+  bool _isSaving = false;
+  bool _isScanningLocked = false;
+  bool _dataFound = false;
+
+  // Variável de estado para o tipo de movimentação
+  String _movementType = 'entrada'; // 'entrada' ou 'saida'
+
+  final Color primaryColor = Colors.blue.shade700;
+  final Color successColor = Colors.green.shade600;
+  final Color dangerColor = Colors.red.shade600;
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    _loteController.dispose();
+    _validadeController.dispose();
+    _quantityController.dispose();
     super.dispose();
   }
 
-  Map<String, String> parseGS1(String raw) {
-    final s = raw.trim();
-    final gs1Regex = RegExp(r'\(01\)(\d{13,14})\(17\)(\d{6})\(10\)([^\(]+)');
-    final match = gs1Regex.firstMatch(s);
-    if (match != null) {
-      return {
-        'gtin': match.group(1) ?? '',
-        'validade': match.group(2) ?? '',
-        'lote': match.group(3) ?? '',
-      };
-    }
-    final onlyDigits = s.replaceAll(RegExp(r'\D'), '');
-    if (onlyDigits.length == 13 || onlyDigits.length == 14) {
-      return {'gtin': onlyDigits, 'validade': '', 'lote': ''};
-    }
-    return {'gtin': '', 'validade': '', 'lote': ''};
-  }
-
-  String formatValidadeFromGS1(String rawDate) {
-    if (rawDate.isEmpty) return '';
-    if (rawDate.length != 6) return rawDate;
-    final year = int.parse('20${rawDate.substring(0, 2)}');
-    final month = int.parse(rawDate.substring(2, 4));
-    final day = int.parse(rawDate.substring(4, 6));
-    try {
-      final dt = DateTime(year, month, day);
-      return DateFormat('dd/MM/yyyy').format(dt);
-    } catch (_) {
-      return rawDate;
-    }
-  }
-
-  String formatValidadeDb(dynamic value) {
-    if (value == null) return '';
-    if (value is String) {
-      try {
-        final dt = DateTime.parse(value);
-        return DateFormat('dd/MM/yyyy').format(dt);
-      } catch (_) {
-        return value;
-      }
-    }
-    if (value is DateTime) {
-      return DateFormat('dd/MM/yyyy').format(value);
-    }
-    return value.toString();
-  }
-
-  /// Retorna yyyy-MM-dd ou null
-  String? _validadeToIsoString(String? validadeFormatted) {
-    if (validadeFormatted == null || validadeFormatted.isEmpty) return null;
-    try {
-      if (RegExp(r'^\d{2}/\d{2}/\d{4}$').hasMatch(validadeFormatted)) {
-        final parts = validadeFormatted.split('/');
-        final dt = DateTime(
-            int.parse(parts[2]), int.parse(parts[1]), int.parse(parts[0]));
-        return DateFormat('yyyy-MM-dd').format(dt);
-      }
-      final dt = DateTime.parse(validadeFormatted);
-      return DateFormat('yyyy-MM-dd').format(dt);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<Map<String, dynamic>?> buscarMedicamentoPorGTIN(String gtin) async {
-    final gtinClean = gtin.trim().replaceAll(RegExp(r'\D'), '');
-    try {
-      print('Query exact for: "$gtinClean"');
-      final exact = await Supabase.instance.client
-          .from('medicamentos')
-          .select('id,gtin,nome,dosagem,forma,fabricante,validade,lote')
-          .eq('gtin', gtinClean)
-          .maybeSingle() as Map<String, dynamic>?;
-      print('Exact result: $exact');
-      if (exact != null) return exact;
-
-      print('Trying ilike fallback for pattern: %$gtinClean%');
-      final ilikeRes = await Supabase.instance.client
-          .from('medicamentos')
-          .select('id,gtin,nome,dosagem,forma,fabricante,validade,lote')
-          .ilike('gtin', '%$gtinClean%');
-      print('Ilike result: $ilikeRes');
-      if (ilikeRes is List && ilikeRes.isNotEmpty)
-        return ilikeRes.first as Map<String, dynamic>;
-      return null;
-    } catch (e) {
-      print('Erro na query Supabase: $e');
-      setState(() => _erro = 'Erro ao consultar o banco: $e');
-      return null;
-    }
-  }
-
-  void _processarCodigoRaw(String? rawValue) {
-    _debounce(() => _processarCodigo(rawValue));
-  }
-
-  Future<void> _processarCodigo(String? rawValue) async {
-    if (!_isScanning) {
-      print('Ignored scan; _isScanning=false');
-      return;
-    }
-    if (rawValue == null || rawValue.trim().isEmpty) {
-      setState(() => _erro = 'Código inválido ou nulo');
-      return;
-    }
-
-    setState(() {
-      _isScanning = false;
-      _erro = null;
-      _medicamento = null;
-    });
-
-    print('DETECT: raw="$rawValue" length=${rawValue.length}');
-    final parsed = parseGS1(rawValue);
-    String gtin = parsed['gtin']!.trim();
-    String validadeDoCodigo = parsed['validade'] ?? '';
-    String loteDoCodigo = parsed['lote'] ?? '';
-
-    if (gtin.isEmpty) {
-      final onlyDigits = rawValue.replaceAll(RegExp(r'\D'), '');
-      if (onlyDigits.length == 13 || onlyDigits.length == 14) {
-        gtin = onlyDigits;
-      }
-    }
-
-    if (gtin.isEmpty) {
-      setState(() {
-        _erro = 'Formato GS1 ou GTIN não reconhecido';
-        _isScanning = true;
-      });
-      return;
-    }
-
-    print('GTIN prepared: "$gtin" (raw="$rawValue")');
-    final resultado = await buscarMedicamentoPorGTIN(gtin);
-    if (resultado == null) {
-      setState(() {
-        _erro = 'Medicamento não encontrado no banco';
-        _isScanning = true;
-      });
-      return;
-    }
-
-    final nome = resultado['nome']?.toString() ?? '';
-    final dosagem = resultado['dosagem']?.toString() ?? '';
-    final forma = resultado['forma']?.toString() ?? '';
-    final fabricante = resultado['fabricante']?.toString() ?? '';
-    final validadeDb = formatValidadeDb(resultado['validade']);
-    final loteDb = resultado['lote']?.toString() ?? '';
-    final validadeFinal = (validadeDb.isNotEmpty)
-        ? validadeDb
-        : formatValidadeFromGS1(validadeDoCodigo);
-    final loteFinal = (loteDb.isNotEmpty) ? loteDb : loteDoCodigo;
-
-    final mapa = <String, dynamic>{
-      'id': resultado['id'],
-      'gtin': gtin,
-      'nome': nome,
-      'dosagem': dosagem,
-      'forma': forma,
-      'fabricante': fabricante,
-      'validade': validadeFinal,
-      'lote': loteFinal,
-      'raw_scanned': rawValue,
-    };
-
-    print('Prepared medicamento map: $mapa');
-    setState(() {
-      _medicamento = mapa;
-      _erro = null;
-    });
-  }
-
-  Future<Map<String, dynamic>?> _gravarHistorico(
-      Map<String, dynamic> mapa, int quantity, String movementType) async {
-    try {
-      final validadeIso = _validadeToIsoString(mapa['validade']?.toString());
-      final payload = <String, dynamic>{
-        'medicamento_id': mapa['id'],
-        'gtin': mapa['gtin'],
-        'nome': mapa['nome'],
-        'dosagem': mapa['dosagem'],
-        'forma': mapa['forma'],
-        'fabricante': mapa['fabricante'],
-        'validade': validadeIso,
-        'lote': mapa['lote'],
-        'raw_scanned': mapa['raw_scanned'],
-        'approved': true,
-        'quantity': quantity,
-        'movement_type': movementType,
-      };
-
-      print('Inserting scan_history payload: $payload');
-      final res = await Supabase.instance.client
-          .from('scan_history')
-          .insert([payload]).select();
-      print('Insert response: $res');
-      if (res is List && res.isNotEmpty) {
-        final row = res.first as Map<String, dynamic>;
-        return row;
-      }
-      return null;
-    } catch (e) {
-      print('Insert error: $e');
-      rethrow;
-    }
-  }
-
-  Future<void> _onAprovarPressed() async {
-    if (_medicamento == null) return;
-
-    final result = await showModalBottomSheet<_ApproveResult>(
+  // NOVO MÉTODO: Abre o seletor de data e formata para o banco (YYYY-MM-DD)
+  Future<void> _selectDate() async {
+    DateTime? picked = await showDatePicker(
       context: context,
-      isDismissible: false,
-      isScrollControlled: true,
-      useRootNavigator: true,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16))),
-      builder: (_) => _ApproveBottomSheet(medicamento: _medicamento!),
+      initialDate: DateTime.now().add(const Duration(days: 30)),
+      firstDate: DateTime.now(),
+      lastDate: DateTime.now().add(const Duration(days: 365 * 10)),
+      locale: const Locale('pt', 'BR'),
     );
 
-    if (result == null) {
-      setState(() => _isScanning = true);
+    if (picked != null) {
+      final sqlDate = DateFormat('yyyy-MM-dd').format(picked);
+
+      setState(() {
+        _validadeController.text = sqlDate;
+      });
+    }
+  }
+
+  // --- Lógica de Busca e Preenchimento Automático ---
+
+  Future<void> _searchAndFillData(String gtin) async {
+    FocusScope.of(context).unfocus();
+
+    setState(() {
+      _gtin = gtin;
+      _medicamentoId = null;
+      _nomeMedicamento = 'Buscando...';
+      _dataFound = false;
+    });
+
+    try {
+      final res = await supabase
+          .from('medicamento')
+          .select(
+              'id_medicamento,nome,gtin,concentracao,forma_de_uso,fabricante')
+          .eq('gtin', gtin)
+          .maybeSingle();
+
+      if (res != null) {
+        setState(() {
+          _medicamentoId = res['id_medicamento'] as int?;
+          _nomeMedicamento =
+              res['nome']?.toString() ?? 'Medicamento Desconhecido';
+          _dataFound = true;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('Medicamento encontrado: $_nomeMedicamento'),
+          backgroundColor: successColor,
+          duration: const Duration(seconds: 2),
+        ));
+        return;
+      }
+
+      setState(() {
+        _nomeMedicamento = 'Não encontrado. Edite o nome.';
+        _dataFound = false;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('GTIN não encontrado. Preencha manualmente.'),
+          duration: Duration(seconds: 3)));
+    } catch (e) {
+      print('ERRO na busca por GTIN: $e');
+      setState(() {
+        _nomeMedicamento = 'Erro na busca.';
+        _dataFound = false;
+      });
+    } finally {
+      _isScanningLocked = false;
+    }
+  }
+
+  // --- Lógica de Salvar no Estoque (Entrada/Saída) ---
+
+  Future<void> _saveScanAndStockEntry() async {
+    if (!_dataFound) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text(
+              'Por favor, escaneie um item ou preencha o nome do medicamento.'),
+          backgroundColor: Colors.red));
       return;
     }
 
-    final scaffold = ScaffoldMessenger.of(context);
-    scaffold.showSnackBar(
-        const SnackBar(content: Text('Registrando movimentação...')));
+    final nome = _nomeMedicamento.trim();
+    final lote = _loteController.text.trim();
+    final validade = _validadeController.text.trim();
+    final quantity = int.tryParse(_quantityController.text.trim()) ?? 0;
+
+    final usuarioUid = supabase.auth.currentUser?.id;
+    final unidadeId = widget.unidadeId;
+    final isEntrada = _movementType == 'entrada';
+
+    if (lote.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('O campo Lote é obrigatório para rastreamento.'),
+          backgroundColor: Colors.red));
+      return;
+    }
+    if (quantity <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('A quantidade deve ser maior que zero.'),
+          backgroundColor: Colors.red));
+      return;
+    }
+    if (validade.isEmpty && isEntrada) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('A validade é obrigatória para novas entradas.'),
+          backgroundColor: Colors.red));
+      return;
+    }
+    if (validade.isNotEmpty &&
+        !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(validade)) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+          content: Text('Formato de validade incorreto. Use AAAA-MM-DD.'),
+          backgroundColor: Colors.red));
+      return;
+    }
+
+    setState(() => _isSaving = true);
 
     try {
-      final insertedRow = await _gravarHistorico(
-          _medicamento!, result.quantity, result.movementType);
-
-      // Prepara mapa final que será retornado ao chamador
-      final mapaEnviado = Map<String, dynamic>.from(_medicamento!);
-      mapaEnviado['quantity'] = result.quantity;
-      mapaEnviado['movement_type'] = result.movementType;
-      if (insertedRow != null) {
-        mapaEnviado['scan_history_row'] = insertedRow;
+      final medId = _medicamentoId;
+      if (medId == null) {
+        throw Exception("ID do medicamento não resolvido.");
       }
 
-      // Chama callback local se fornecido
-      widget.onScanned?.call(mapaEnviado);
+      // 1. Atualizar GTIN em 'medicamento' se estiver faltando
+      if (_gtin.isNotEmpty) {
+        try {
+          await supabase
+              .from('medicamento')
+              .update({'gtin': _gtin}).eq('id_medicamento', medId);
+        } catch (_) {}
+      }
 
-      // Fecha o scanner retornando o mapa ao chamador que usou Navigator.push
-      if (mounted) Navigator.of(context).pop(mapaEnviado);
+      // 2. Garantir/descobrir id_lote (Obrigatório)
+      int? idLote;
+      final existL = await supabase
+          .from('lote')
+          .select('id_lote, data_vencimento')
+          .eq('id_medicamento', medId)
+          .eq('lote', lote)
+          .maybeSingle();
 
-      scaffold.hideCurrentSnackBar();
-      scaffold.showSnackBar(const SnackBar(
-          content: Text('Movimentação registrada com sucesso'),
-          backgroundColor: Colors.green));
-    } catch (e) {
-      scaffold.hideCurrentSnackBar();
-      scaffold.showSnackBar(SnackBar(
-          content: Text('Erro ao registrar movimentação: $e'),
-          backgroundColor: Colors.red));
-      setState(() {
-        _isScanning = true;
-        _erro = 'Erro ao gravar: $e';
+      if (existL != null) {
+        idLote = existL['id_lote'] as int?;
+        // Se for SAÍDA, a validade não é atualizada, mas é importante para o BD
+        // Se for ENTRADA e a validade for diferente, cria-se um novo lote (mas não faremos isso aqui para simplificar a lógica)
+      } else {
+        // Criar novo lote (só permitido se for ENTRADA, para SAÍDA deve-se usar lote existente)
+        if (!isEntrada) {
+          throw Exception(
+              "Lote não encontrado. Para SAÍDA, use um lote existente.");
+        }
+        final insertL = await supabase
+            .from('lote')
+            .insert({
+              'id_medicamento': medId,
+              'lote': lote,
+              'data_vencimento': validade, // Deve ser preenchida aqui
+            })
+            .select('id_lote')
+            .maybeSingle();
+        idLote = insertL?['id_lote'] as int?;
+      }
+
+      if (idLote == null) {
+        throw Exception("Falha ao criar/encontrar Lote no banco.");
+      }
+
+      // 3. Checar saldo atual para validação de SAÍDA
+      var queryEstoque = supabase
+          .from('estoque')
+          .select('id_estoque, quantidade')
+          .eq('id_unidade', unidadeId)
+          .eq('id_lote', idLote);
+
+      final existingEstoqueRow = await queryEstoque.limit(1).maybeSingle();
+
+      final currentEstoqueQty =
+          (existingEstoqueRow?['quantidade'] as num?)?.toInt() ?? 0;
+      final existingEstoqueId = existingEstoqueRow?['id_estoque'] as int?;
+
+      final delta = isEntrada ? quantity : -quantity;
+      final newQty = currentEstoqueQty + delta;
+
+      // Validação de Saldo (apenas para SAÍDA)
+      if (!isEntrada && newQty < 0) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:
+                Text('Saldo insuficiente. Saldo atual: $currentEstoqueQty'),
+            backgroundColor: dangerColor));
+        return;
+      }
+
+      // 4. Inserir/Atualizar estoque (Tabela ESTOQUE)
+      if (existingEstoqueId != null) {
+        // Atualiza registro existente
+        await supabase
+            .from('estoque')
+            .update({'quantidade': newQty}).eq('id_estoque', existingEstoqueId);
+      } else {
+        // Insere novo registro (só permitido se for ENTRADA)
+        if (!isEntrada) {
+          throw Exception(
+              "Impossível dar saída: Item não encontrado em estoque.");
+        }
+        final insertPayload = {
+          'id_unidade': unidadeId,
+          'quantidade': quantity,
+          'id_lote': idLote,
+        };
+        await supabase.from('estoque').insert(insertPayload);
+      }
+
+      // 5. Registrar movimentacoes_estoque (sem a coluna 'lote' string)
+      await supabase.from('movimentacoes_estoque').insert({
+        'unidade_id': unidadeId,
+        'medicamento_id': medId,
+        'gtin': _gtin.isEmpty ? null : _gtin,
+        // REMOVIDO: 'lote': lote.isEmpty ? null : lote, <--- SOLUÇÃO FINAL DE BD
+        'tipo': _movementType,
+        'quantidade_movimentada': quantity,
+        'quantidade_anterior': currentEstoqueQty,
+        'quantidade_posterior': newQty,
+        'observacao':
+            'Movimentação via scanner (${isEntrada ? 'Entrada' : 'Saída'})',
+        'usuario_uid': usuarioUid,
       });
-    } finally {
+
+      // 6. Registrar no historico_scan (sem a coluna 'lote' string)
+      await supabase.from('historico_scan').insert({
+        'medicamento_id': medId,
+        'gtin': _gtin.isEmpty ? null : _gtin,
+        'nome': nome,
+        'validade': validade.isEmpty ? null : validade,
+        // REMOVIDO: 'lote': lote.isEmpty ? null : lote, <--- SOLUÇÃO FINAL DE BD
+        'aprovado': true,
+        'tipo_movimentacao': _movementType,
+        'quantidade': quantity,
+        'usuario_uid': usuarioUid,
+        'unidade_id': unidadeId,
+      });
+
       if (mounted) {
-        setState(() {
-          _medicamento = null;
-          _isScanning = true;
-          _erro = null;
-        });
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(
+                '✅ ${_movementType.toUpperCase()} registrada com sucesso!'),
+            backgroundColor: isEntrada ? successColor : primaryColor));
+        Navigator.of(context).pop({'success': true});
       }
+    } on PostgrestException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Erro de BD: ${e.message}'),
+            backgroundColor: dangerColor));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Erro ao salvar: ${e.toString()}'),
+            backgroundColor: dangerColor));
+      }
+    } finally {
+      if (mounted) setState(() => _isSaving = false);
     }
   }
 
-  void _cancelarMedicamento() {
-    setState(() {
-      _medicamento = null;
-      _isScanning = true;
-      _erro = null;
-    });
-  }
-
-  Widget _buildMedCard(
-      Map<String, dynamic> m, double widthFactor, double textScale) {
-    return Card(
-      elevation: 4,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      margin: EdgeInsets.symmetric(
-          horizontal: 12 * widthFactor, vertical: 8 * widthFactor),
-      child: Padding(
-        padding: EdgeInsets.all(14 * widthFactor),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Container(
-              width: 56 * widthFactor,
-              height: 56 * widthFactor,
+  Widget _buildScannerView(double height) {
+    return Container(
+      height: height,
+      decoration: BoxDecoration(
+        color: Colors.black,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: primaryColor.withOpacity(0.5), width: 3),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Stack(
+        children: [
+          MobileScanner(
+            controller: MobileScannerController(
+              detectionSpeed: DetectionSpeed.normal,
+              detectionTimeoutMs: 1500,
+            ),
+            onDetect: (capture) {
+              if (_isScanningLocked || _dataFound) return;
+              final barcodes = capture.barcodes;
+              if (barcodes.isEmpty) return;
+              final code = barcodes.first.rawValue;
+              if (code != null && code.isNotEmpty) {
+                _isScanningLocked = true;
+                _searchAndFillData(code);
+              }
+            },
+          ),
+          // Overlay para feedback visual
+          Center(
+            child: Container(
+              width: height * 0.7,
+              height: height * 0.4,
               decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(8)),
-              child: Icon(Icons.local_hospital,
-                  color: Colors.blue, size: 30 * widthFactor),
+                border: Border.all(color: Colors.white, width: 2),
+                borderRadius: BorderRadius.circular(8),
+              ),
             ),
-            SizedBox(width: 12 * widthFactor),
-            Expanded(
-              child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(m['nome'] ?? '',
-                        style: TextStyle(
-                            fontSize: 16 * textScale,
-                            fontWeight: FontWeight.w600)),
-                    SizedBox(height: 4 * widthFactor),
-                    Text('${m['dosagem'] ?? ''} • ${m['forma'] ?? ''}',
-                        style: TextStyle(
-                            color: Colors.grey.shade700,
-                            fontSize: 13 * textScale)),
-                  ]),
+          ),
+          Center(
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Iconsax.barcode, color: Colors.white, size: 40),
+                SizedBox(height: 8),
+                Text(
+                  _dataFound
+                      ? 'Leitura Concluída'
+                      : (_isScanningLocked
+                          ? 'Buscando Item...'
+                          : 'Aponte o Código de Barras'),
+                  style: TextStyle(color: Colors.white, fontSize: 16),
+                ),
+              ],
             ),
-            Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
-              Text('GTIN',
-                  style: TextStyle(
-                      color: Colors.grey.shade600, fontSize: 12 * textScale)),
-              SizedBox(height: 4 * widthFactor),
-              Text(m['gtin'] ?? '',
-                  style: TextStyle(
-                      fontWeight: FontWeight.w500, fontSize: 13 * textScale)),
-            ]),
-          ]),
-          SizedBox(height: 12 * widthFactor),
-          Row(children: [
-            Icon(Icons.calendar_today,
-                size: 16 * widthFactor, color: Colors.grey.shade600),
-            SizedBox(width: 6 * widthFactor),
-            Flexible(
-                child: Text(m['validade'] ?? '-',
-                    style: TextStyle(
-                        color: Colors.grey.shade800,
-                        fontSize: 13 * textScale))),
-            SizedBox(width: 18 * widthFactor),
-            Icon(Icons.confirmation_number,
-                size: 16 * widthFactor, color: Colors.grey.shade600),
-            SizedBox(width: 6 * widthFactor),
-            Flexible(
-                child: Text(m['lote'] ?? '-',
-                    style: TextStyle(
-                        color: Colors.grey.shade800,
-                        fontSize: 13 * textScale))),
-            const Spacer(),
-            Icon(Icons.factory,
-                size: 16 * widthFactor, color: Colors.grey.shade600),
-            SizedBox(width: 6 * widthFactor),
-            Flexible(
-                child: Text(m['fabricante'] ?? '-',
-                    style: TextStyle(
-                        color: Colors.grey.shade800,
-                        fontSize: 13 * textScale))),
-          ]),
-        ]),
+          ),
+        ],
       ),
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    return LayoutBuilder(builder: (context, constraints) {
-      final isPortrait = mq.orientation == Orientation.portrait;
-      final width = constraints.maxWidth;
-      final widthFactor = (width < 360) ? 0.85 : (width < 480 ? 0.95 : 1.0);
-      final textScale = (width < 360) ? 0.9 : (width < 480 ? 1.0 : 1.05);
-      final scannerFlex = isPortrait ? 6 : 5;
-      final infoFlex = isPortrait ? 4 : 5;
+  Widget _buildConfirmationView() {
+    String displayValidade = _validadeController.text;
+    if (displayValidade.isNotEmpty &&
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(displayValidade)) {
+      try {
+        final date = DateTime.parse(displayValidade);
+        displayValidade = DateFormat('dd/MM/yyyy').format(date);
+      } catch (_) {
+        // Se falhar o parse, mantém o formato SQL
+      }
+    }
 
-      return Scaffold(
-        appBar: AppBar(title: const Text('Scanner de Medicamentos')),
-        body: Column(children: [
-          Expanded(
-            flex: scannerFlex,
-            child: Container(
-              color: Colors.black,
-              child: MobileScanner(
-                fit: BoxFit.cover,
-                onDetect: (capture) {
-                  if (capture.barcodes.isEmpty) return;
-                  final barcode = capture.barcodes.first;
-                  final raw = barcode.rawValue;
-                  _processarCodigoRaw(raw);
-                },
-              ),
-            ),
-          ),
-          if (_erro != null)
-            Padding(
-                padding: EdgeInsets.all(8.0 * widthFactor),
-                child: Text(_erro!, style: const TextStyle(color: Colors.red))),
-          Expanded(
-            flex: infoFlex,
-            child: Container(
-              width: double.infinity,
-              padding: EdgeInsets.all(12.0 * widthFactor),
-              child: _medicamento == null
-                  ? Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                          Icon(Icons.qr_code_scanner,
-                              size: 48 * widthFactor,
-                              color: Colors.grey.shade500),
-                          SizedBox(height: 10 * widthFactor),
-                          Text(
-                              _isScanning
-                                  ? 'Aponte a câmera para o código'
-                                  : 'Processando...',
-                              style: TextStyle(
-                                  color: Colors.grey.shade700,
-                                  fontSize: 14 * textScale)),
-                          SizedBox(height: 12 * widthFactor),
-                          SizedBox(
-                            width: width * 0.6,
-                            child: ElevatedButton.icon(
-                              onPressed: () => setState(() {
-                                _isScanning = true;
-                                _erro = null;
-                              }),
-                              icon: const Icon(Icons.refresh),
-                              label: const Text('Reativar scanner'),
-                            ),
-                          ),
-                        ])
-                  : SingleChildScrollView(
-                      child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _buildMedCard(
-                                _medicamento!, widthFactor, textScale),
-                            SizedBox(height: 8 * widthFactor),
-                            Padding(
-                              padding: EdgeInsets.symmetric(
-                                  horizontal: 12.0 * widthFactor),
-                              child: Row(children: [
-                                Expanded(
-                                  child: ElevatedButton.icon(
-                                    icon: const Icon(Icons.check),
-                                    label: const Text('Aprovar'),
-                                    onPressed: _onAprovarPressed,
-                                    style: ElevatedButton.styleFrom(
-                                        padding: EdgeInsets.symmetric(
-                                            vertical: 14 * widthFactor)),
-                                  ),
-                                ),
-                                SizedBox(width: 12 * widthFactor),
-                                Expanded(
-                                  child: OutlinedButton.icon(
-                                    icon: const Icon(Icons.close),
-                                    label: const Text('Cancelar'),
-                                    onPressed: _cancelarMedicamento,
-                                    style: OutlinedButton.styleFrom(
-                                        padding: EdgeInsets.symmetric(
-                                            vertical: 14 * widthFactor)),
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            SizedBox(height: 8 * widthFactor),
-                          ]),
+    final displayValidadeController =
+        TextEditingController(text: displayValidade);
+    final isEntrada = _movementType == 'entrada';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // DADOS DO MEDICAMENTO (READ ONLY)
+        Card(
+          elevation: 4,
+          margin: EdgeInsets.zero,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          child: Padding(
+            padding: const EdgeInsets.all(16.0),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Iconsax.box, color: primaryColor),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(_nomeMedicamento,
+                          style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.bold,
+                              color: primaryColor)),
                     ),
+                  ],
+                ),
+                Divider(),
+                Text('GTIN Capturado: $_gtin',
+                    style: TextStyle(fontSize: 13, color: Colors.grey[700])),
+              ],
             ),
           ),
-        ]),
-      );
-    });
-  }
-}
+        ),
 
-class _ApproveResult {
-  final int quantity;
-  final String movementType;
-  _ApproveResult(this.quantity, this.movementType);
-}
+        SizedBox(height: 24),
 
-class _ApproveBottomSheet extends StatefulWidget {
-  final Map<String, dynamic> medicamento;
-  const _ApproveBottomSheet({required this.medicamento});
-  @override
-  State<_ApproveBottomSheet> createState() => _ApproveBottomSheetState();
-}
+        // SELEÇÃO DE TIPO DE MOVIMENTAÇÃO
+        Center(
+          child: SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(
+                  value: 'entrada',
+                  label: Text('Entrada'),
+                  icon: Icon(Iconsax.add_circle)),
+              ButtonSegment(
+                  value: 'saida',
+                  label: Text('Saída'),
+                  icon: Icon(Iconsax.minus)),
+            ],
+            selected: <String>{_movementType},
+            onSelectionChanged: (Set<String> newSelection) {
+              setState(() {
+                _movementType = newSelection.first;
+              });
+            },
+            style: SegmentedButton.styleFrom(
+              selectedBackgroundColor: isEntrada ? successColor : dangerColor,
+              selectedForegroundColor: Colors.white,
+              // Mantém as cores nos botões não selecionados
+              foregroundColor: isEntrada ? successColor : dangerColor,
+            ),
+          ),
+        ),
 
-class _ApproveBottomSheetState extends State<_ApproveBottomSheet> {
-  int _quantity = 1;
-  String _movementType = 'entrada';
-  bool _isSubmitting = false;
-  late TextEditingController _controller;
+        SizedBox(height: 24),
+        Text('Dados de Rastreamento (Lote/Validade/Qtd)',
+            style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Colors.black87)),
+        Divider(),
 
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController(text: '1');
-  }
+        // CAMPO DE LOTE
+        TextField(
+          controller: _loteController,
+          decoration: const InputDecoration(
+            labelText: 'Lote (Obrigatório)',
+            border: OutlineInputBorder(),
+            prefixIcon: Icon(Iconsax.tag),
+          ),
+        ),
+        SizedBox(height: 16),
 
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
+        // CAMPO DE VALIDADE COM DATE PICKER
+        GestureDetector(
+          onTap: isEntrada
+              ? _selectDate
+              : null, // Apenas permite seleção se for ENTRADA
+          child: AbsorbPointer(
+            child: TextField(
+              controller: displayValidadeController,
+              readOnly: !isEntrada, // Bloqueia edição manual em Saída
+              keyboardType: TextInputType.datetime,
+              decoration: InputDecoration(
+                labelText: 'Validade ${isEntrada ? '*' : ''}',
+                hintText: isEntrada ? 'Selecione a data' : 'Lote existente',
+                border: const OutlineInputBorder(),
+                prefixIcon: Icon(Iconsax.calendar),
+                suffixIcon: isEntrada
+                    ? Icon(Iconsax.arrow_down_1, color: primaryColor, size: 16)
+                    : null,
+              ),
+            ),
+          ),
+        ),
 
-  void _inc() {
-    setState(() {
-      _quantity++;
-      _controller.text = '$_quantity';
-    });
-  }
+        SizedBox(height: 16),
+        TextField(
+          controller: _quantityController,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: 'Quantidade para ${_movementType.toUpperCase()}',
+            border: const OutlineInputBorder(),
+            prefixIcon: Icon(Iconsax.calculator),
+          ),
+        ),
 
-  void _dec() {
-    if (_quantity > 1) {
-      setState(() {
-        _quantity--;
-        _controller.text = '$_quantity';
-      });
-    }
-  }
+        SizedBox(height: 32),
 
-  void _onTypeSelect(String type) => setState(() => _movementType = type);
+        // BOTÃO DE CONFIRMAÇÃO
+        ElevatedButton.icon(
+          onPressed: _isSaving ? null : _saveScanAndStockEntry,
+          icon: _isSaving
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                      color: Colors.white, strokeWidth: 2))
+              : Icon(isEntrada ? Iconsax.arrow_up_3 : Iconsax.arrow_down_2),
+          label: Text(_isSaving
+              ? 'Salvando...'
+              : 'Confirmar ${_movementType.toUpperCase()}'),
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size.fromHeight(50),
+            backgroundColor: isEntrada ? successColor : dangerColor,
+            foregroundColor: Colors.white,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            elevation: 5,
+          ),
+        ),
 
-  Future<void> _onConfirm() async {
-    final parsed = int.tryParse(_controller.text.trim());
-    if (parsed == null || parsed <= 0) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Informe uma quantidade válida')));
-      return;
-    }
-    setState(() => _isSubmitting = true);
-    await Future.delayed(const Duration(milliseconds: 250));
-    if (!mounted) return;
-    Navigator.of(context).pop(_ApproveResult(parsed, _movementType));
+        SizedBox(height: 12),
+        OutlinedButton.icon(
+          onPressed: _isSaving
+              ? null
+              : () => setState(() {
+                    _dataFound = false; // Volta para o modo scanner
+                    _loteController.clear();
+                    _validadeController.clear();
+                    _isScanningLocked = false;
+                    _movementType = 'entrada'; // Reseta o tipo de movimento
+                  }),
+          icon: Icon(Iconsax.scan),
+          label: Text('Escanear Outro Item'),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(50),
+            foregroundColor: primaryColor,
+          ),
+        ),
+      ],
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final media = MediaQuery.of(context);
-    final maxHeight = media.size.height * 0.9;
-    final med = widget.medicamento;
+    final screenHeight = MediaQuery.of(context).size.height;
+    final scannerHeight = screenHeight * 0.4;
 
-    return SafeArea(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                    color: Colors.grey.shade300,
-                    borderRadius: BorderRadius.circular(4))),
-            const SizedBox(height: 12),
-            Row(children: [
-              Expanded(
-                  child: Text('Confirmar movimentação',
-                      style: Theme.of(context).textTheme.titleMedium)),
-              IconButton(
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: const Icon(Icons.close)),
-            ]),
-            const SizedBox(height: 6),
-            ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.local_pharmacy, color: Colors.blue),
-                title: Text(med['nome'] ?? ''),
-                subtitle:
-                    Text('${med['dosagem'] ?? ''} • ${med['forma'] ?? ''}')),
-            const SizedBox(height: 8),
-            LayoutBuilder(builder: (context, constraints) {
-              final narrow = constraints.maxWidth < 420;
-              if (narrow) {
-                return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const Text('Quantidade',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 6),
-                      Row(children: [
-                        IconButton(
-                            onPressed: _dec,
-                            icon: const Icon(Icons.remove_circle_outline)),
-                        Expanded(
-                          child: SizedBox(
-                            height: 44,
-                            child: TextField(
-                              controller: _controller,
-                              keyboardType: TextInputType.number,
-                              textAlign: TextAlign.center,
-                              decoration: const InputDecoration(
-                                  border: OutlineInputBorder(), isDense: true),
-                              onChanged: (v) {
-                                final n = int.tryParse(v.trim()) ?? 1;
-                                setState(() => _quantity = (n <= 0) ? 1 : n);
-                              },
-                            ),
-                          ),
-                        ),
-                        IconButton(
-                            onPressed: _inc,
-                            icon: const Icon(Icons.add_circle_outline)),
-                      ]),
-                      const SizedBox(height: 12),
-                      const Text('Tipo',
-                          style: TextStyle(fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 6),
-                      Row(children: [
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: _movementType == 'entrada'
-                                  ? Colors.green.shade50
-                                  : null,
-                              foregroundColor: _movementType == 'entrada'
-                                  ? Colors.green.shade700
-                                  : null,
-                            ),
-                            onPressed: () => _onTypeSelect('entrada'),
-                            child: Column(children: const [
-                              Icon(Icons.arrow_downward),
-                              SizedBox(height: 4),
-                              Text('Entrada')
-                            ]),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: _movementType == 'saida'
-                                  ? Colors.red.shade50
-                                  : null,
-                              foregroundColor: _movementType == 'saida'
-                                  ? Colors.red.shade700
-                                  : null,
-                            ),
-                            onPressed: () => _onTypeSelect('saida'),
-                            child: Column(children: const [
-                              Icon(Icons.arrow_upward),
-                              SizedBox(height: 4),
-                              Text('Saída')
-                            ]),
-                          ),
-                        ),
-                      ]),
-                    ]);
-              } else {
-                return Row(children: [
-                  Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Quantidade',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
-                          const SizedBox(height: 6),
-                          Row(children: [
-                            IconButton(
-                                onPressed: _dec,
-                                icon: const Icon(Icons.remove_circle_outline)),
-                            SizedBox(
-                              width: 120,
-                              child: TextField(
-                                controller: _controller,
-                                keyboardType: TextInputType.number,
-                                textAlign: TextAlign.center,
-                                decoration: const InputDecoration(
-                                    border: OutlineInputBorder(),
-                                    isDense: true),
-                                onChanged: (v) {
-                                  final n = int.tryParse(v.trim()) ?? 1;
-                                  setState(() => _quantity = (n <= 0) ? 1 : n);
-                                },
-                              ),
-                            ),
-                            IconButton(
-                                onPressed: _inc,
-                                icon: const Icon(Icons.add_circle_outline)),
-                          ]),
-                        ]),
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_dataFound ? 'Confirmar Movimentação' : 'Escanear Item'),
+        backgroundColor: primaryColor,
+        foregroundColor: Colors.white,
+      ),
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!_dataFound)
+              // 1. ÁREA DO SCANNER (visível no modo de busca)
+              _buildScannerView(scannerHeight),
+
+            if (!_dataFound) SizedBox(height: 16),
+
+            // 2. VIEW DE CONFIRMAÇÃO (visível após a leitura)
+            if (_dataFound)
+              _buildConfirmationView()
+            else if (!_isScanningLocked)
+              // Mensagem para o usuário na tela de scan
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16.0),
+                  child: Text(
+                    'Escaneie o código de barras para iniciar a entrada no estoque da unidade ID: ${widget.unidadeId}',
+                    textAlign: TextAlign.center,
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('Tipo',
-                              style: TextStyle(fontWeight: FontWeight.w600)),
-                          const SizedBox(height: 6),
-                          Container(
-                            decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(8),
-                                color: Colors.grey.shade100),
-                            child: Row(children: [
-                              Expanded(
-                                child: InkWell(
-                                  onTap: () => _onTypeSelect('entrada'),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 10),
-                                    decoration: _movementType == 'entrada'
-                                        ? BoxDecoration(
-                                            color: Colors.green.shade50,
-                                            borderRadius:
-                                                BorderRadius.circular(8))
-                                        : null,
-                                    child: Column(children: [
-                                      Icon(Icons.arrow_downward,
-                                          color: _movementType == 'entrada'
-                                              ? Colors.green
-                                              : Colors.grey),
-                                      const SizedBox(height: 4),
-                                      Text('Entrada',
-                                          style: TextStyle(
-                                              color: _movementType == 'entrada'
-                                                  ? Colors.green.shade700
-                                                  : Colors.grey)),
-                                    ]),
-                                  ),
-                                ),
-                              ),
-                              Expanded(
-                                child: InkWell(
-                                  onTap: () => _onTypeSelect('saida'),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 10),
-                                    decoration: _movementType == 'saida'
-                                        ? BoxDecoration(
-                                            color: Colors.red.shade50,
-                                            borderRadius:
-                                                BorderRadius.circular(8))
-                                        : null,
-                                    child: Column(children: [
-                                      Icon(Icons.arrow_upward,
-                                          color: _movementType == 'saida'
-                                              ? Colors.red
-                                              : Colors.grey),
-                                      const SizedBox(height: 4),
-                                      Text('Saída',
-                                          style: TextStyle(
-                                              color: _movementType == 'saida'
-                                                  ? Colors.red.shade700
-                                                  : Colors.grey)),
-                                    ]),
-                                  ),
-                                ),
-                              ),
-                            ]),
-                          ),
-                        ]),
-                  ),
-                ]);
-              }
-            }),
-            const SizedBox(height: 16),
-            Row(children: [
-              Expanded(
-                child: OutlinedButton(
-                    onPressed: _isSubmitting
-                        ? null
-                        : () => Navigator.of(context).pop(),
-                    child: const Text('Cancelar')),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: ElevatedButton(
-                  onPressed: _isSubmitting ? null : _onConfirm,
-                  child: _isSubmitting
-                      ? const SizedBox(
-                          height: 18,
-                          width: 18,
-                          child: CircularProgressIndicator(
-                              strokeWidth: 2, color: Colors.white))
-                      : const Text('Confirmar'),
                 ),
-              ),
-            ]),
-            const SizedBox(height: 12),
-          ]),
+              )
+          ],
         ),
       ),
     );
